@@ -12,13 +12,13 @@
   <link rel="apple-touch-icon" href="icon.png">
   <link rel="icon" type="image/png" href="icon.png">
   
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Outfit:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://cdn.jsdelivr.net/npm/lucide@0.263.0/dist/umd/lucide.min.js"></script>
-  <script src="/_sdk/element_sdk.js"></script>
-  <script src="/_sdk/data_sdk.js" type="text/javascript"></script>
-  <script src="https://cdn.jsdelivr.net/npm/sortablejs@latest/Sortable.min.js"></script>
-  
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Outfit:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+  <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.2/Sortable.min.js"></script>
   
   <script>
     tailwind.config = {
@@ -638,8 +638,20 @@
     }
 
 const dataHandler = {
-      onDataChanged(data) {
-        allTrips = data || [];
+      onDataChanged(data, isManualRefresh = false) {
+        // 非手動 Refresh 時，保留已經載入好嘅行程詳細內容，避免重複向 Google Sheet 攞多次
+        const prevMap = {};
+        if (!isManualRefresh) {
+          allTrips.forEach(t => { if (!t.isListOnly) prevMap[t.__backendId] = t; });
+        }
+
+        allTrips = (data || []).map(t => {
+          if (prevMap[t.__backendId]) {
+            return { ...prevMap[t.__backendId], start_date: t.start_date, end_date: t.end_date, summary: t.summary };
+          }
+          return t;
+        });
+
         updateTripSelector();
         updateSettingsTripSelector(); 
         
@@ -648,10 +660,15 @@ const dataHandler = {
           return;
         }
 
-        // 🌟 升級版預設開啟邏輯：讀取設定 (預設開啟首頁)
+        // 如果用家已經秒速撳入咗「$$統計」或者「新增行程」頁，背景同步完唔好搶返佢去首頁
+        const statsEl = document.getElementById('stats-view');
+        const createEl = document.getElementById('trip-creation-view');
+        if ((statsEl && !statsEl.classList.contains('hidden')) || (createEl && !createEl.classList.contains('hidden'))) {
+          return;
+        }
+
         const defaultPref = localStorage.getItem('travel_default_trip') || 'home';
         
-        // 如果用家喺行程入面 Refresh，盡量留返喺嗰個行程
         if (currentTripId && allTrips.find(t => t.__backendId === currentTripId)) {
           displayTrip(currentTripId);
         } else if (defaultPref === 'home') {
@@ -724,7 +741,7 @@ const dataHandler = {
 
   // --- 🛡️ 全新升級：帶鎖匙 (Token) + 離線暫存 (Cache-first) 嘅 SDK ---
  const customDataSdk = {
-      async init(handler) {
+      async init(handler, isManualRefresh = false) {
         try {
           const token = localStorage.getItem('travel_token');
           if (!token) return { isOk: false }; 
@@ -749,7 +766,7 @@ const dataHandler = {
 
           // 🌟 3. 更新清單暫存同畫面
           localStorage.setItem('travel_cached_data', JSON.stringify(data));
-          handler.onDataChanged(data);
+          handler.onDataChanged(data, isManualRefresh);
           
           showToast(cachedDataStr ? '雲端同步完成，已取得最新資料！' : '資料同步成功！', 'success');
           return { isOk: true };
@@ -852,17 +869,23 @@ const dataHandler = {
     // 初始化 APP 流程 (負責決定開門定鎖門)
     async function initApp() {
       window.dataSdk = customDataSdk; 
+
+      // ⚡ 秒開關鍵：已經登入過又有本地暫存，即刻掀開畫面，唔使白等 Google Sheet
+      if (localStorage.getItem('travel_token') && localStorage.getItem('travel_cached_data')) {
+        loginOverlay.classList.add('hidden');
+        loginError.classList.add('hidden');
+      }
+
       const initResult = await window.dataSdk.init(dataHandler);
       
       if (initResult.isOk) {
-        // 後端驗證成功，解鎖畫面！
         loginOverlay.classList.add('hidden');
         loginError.classList.add('hidden');
       } else {
-        // 驗證失敗 / 無 Token
         if (initResult.isAuthError) {
           loginError.classList.remove('hidden');
-          localStorage.removeItem('travel_token'); // 密碼錯，沒收本機鎖匙
+          localStorage.removeItem('travel_token');
+          localStorage.removeItem('travel_cached_data');
         }
         loginOverlay.classList.remove('hidden');
       }
@@ -1806,7 +1829,7 @@ document.getElementById('home-btn').addEventListener('click', showHomeView);
       
       try {
         // 呼叫 SDK 重新從 Google Sheet 攞一次最新資料
-        await window.dataSdk.init(dataHandler); 
+        await window.dataSdk.init(dataHandler, true); 
       } catch (error) {
         console.error('同步時發生錯誤:', error);
       } finally {
@@ -2218,25 +2241,27 @@ document.getElementById('home-btn').addEventListener('click', showHomeView);
 
     // 4. 修正 勾選行李項目 (Toggle)
     // 注意：原本的代碼在第 813 行左右
-    window.togglePackingItem = async function(idx) {
+    let packingSaveTimer = null;
+    window.togglePackingItem = function(idx) {
       const trip = allTrips.find(t => t.__backendId === currentTripId);
       if (!trip) return;
       
       const packingItems = trip.packing_items ? JSON.parse(trip.packing_items) : [];
       
-      if(packingItems[idx]){
+      if (packingItems[idx]) {
           packingItems[idx].packed = !packingItems[idx].packed;
-          
           const newPackingString = JSON.stringify(packingItems);
-          
-          // 🐛 Bugfix: 同步更新本地狀態
           trip.packing_items = newPackingString;
 
-          await window.dataSdk.update({
-            ...trip,
-            packing_items: newPackingString
-          });
+          // ⚡ 樂觀更新：即刻改畫面兼存本地暫存，唔使等雲端
           renderPackingList(packingItems);
+          localStorage.setItem(`travel_detail_${trip.__backendId}`, JSON.stringify(trip));
+
+          // ⏱️ 合併寫入：連剔幾件時，停手 0.8 秒先一次過同步上 Google Sheet
+          clearTimeout(packingSaveTimer);
+          packingSaveTimer = setTimeout(() => {
+            window.dataSdk.update({ ...trip, packing_items: trip.packing_items });
+          }, 800);
       }
     };
     
