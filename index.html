@@ -167,9 +167,56 @@
 <div id="main-content" class="flex-1 overflow-auto">
        
     <div id="home-view" class="hidden p-6 max-w-5xl mx-auto">
-      <h2 class="font-heading font-700 text-3xl text-stone-800 mb-8">My Trips</h2>
+      <div class="flex items-center justify-between mb-8 gap-3">
+        <h2 class="font-heading font-700 text-3xl text-stone-800">My Trips</h2>
+        <button id="open-stats-btn" class="px-4 py-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-xl font-heading text-sm font-600 hover:bg-emerald-100 transition flex items-center gap-1.5 shadow-sm shrink-0">
+          <i data-lucide="coins" style="width: 16px; height: 16px;"></i> $$ 統計
+        </button>
+      </div>
       <div id="trip-cards-container" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
         </div>
+    </div>
+
+    <!-- 💰 專屬 $$統計 版面 -->
+    <div id="stats-view" class="hidden p-6 max-w-4xl mx-auto">
+      <div class="flex items-center justify-between mb-6 gap-2">
+        <div class="flex items-center gap-3">
+          <button id="stats-back-btn" class="p-2 bg-white border border-stone-200 rounded-xl text-stone-600 hover:bg-stone-100 transition shadow-sm" title="返回首頁">
+            <i data-lucide="arrow-left" style="width: 18px; height: 18px;"></i>
+          </button>
+          <h2 class="font-heading font-700 text-2xl text-stone-800 flex items-center gap-2">
+            <i data-lucide="coins" style="width: 24px; height: 24px;" class="text-green-500"></i> $$ 統計
+          </h2>
+        </div>
+        <div class="flex items-center gap-2">
+          <button id="stats-refresh-btn" class="p-2 bg-white border border-stone-200 rounded-xl text-stone-600 hover:bg-stone-100 transition shadow-sm" title="更新統計資料">
+            <i data-lucide="refresh-cw" style="width: 18px; height: 18px;"></i>
+          </button>
+          <a href="https://docs.google.com/spreadsheets/d/1B_9ZewzYyluX3tQnbFUWN4umVE6lCM5ceQOotKi7s9M/edit?usp=sharing" target="_blank" rel="noopener noreferrer" class="p-2 bg-white border border-stone-200 rounded-xl text-stone-600 hover:bg-stone-100 transition shadow-sm flex items-center justify-center" title="開啟 Google Sheet 編輯">
+            <i data-lucide="table" style="width: 18px; height: 18px;"></i>
+          </a>
+        </div>
+      </div>
+
+      <!-- 頂部結餘總結卡 -->
+      <div class="bg-gradient-to-br from-green-800 via-emerald-800 to-stone-900 rounded-2xl p-6 text-white shadow-sm mb-6">
+        <p class="font-heading text-xs uppercase tracking-widest text-green-200 mb-1">目前旅遊基金結餘</p>
+        <p id="stats-balance" class="font-heading font-800 text-3xl sm:text-4xl tracking-tight mb-4">$ 0</p>
+        <div class="grid grid-cols-2 gap-3 pt-4 border-t border-white/15">
+          <div>
+            <p class="font-body text-xs text-green-200 mb-0.5">總存入 (In)</p>
+            <p id="stats-total-in" class="font-heading font-700 text-lg text-emerald-300">$ 0</p>
+          </div>
+          <div>
+            <p class="font-body text-xs text-stone-300 mb-0.5">總支出 (Out)</p>
+            <p id="stats-total-out" class="font-heading font-700 text-lg text-rose-300">$ 0</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- 年份分組帳目清單 -->
+      <div id="stats-list-container" class="space-y-6">
+      </div>
     </div>
 
     <div id="trip-creation-view" class="hidden p-6">
@@ -631,6 +678,7 @@ const dataHandler = {
       document.getElementById('trip-creation-view').classList.add('hidden');
       document.getElementById('empty-state').classList.add('hidden');
       document.getElementById('bottom-nav').classList.add('hidden'); // 隱藏底部導航列
+      document.getElementById('stats-view').classList.add('hidden');
       document.getElementById('home-view').classList.remove('hidden');
       document.getElementById('trip-selector').value = '';
       renderHomeView();
@@ -768,6 +816,24 @@ const dataHandler = {
         }
       },
 
+      // 🌟 新增：讀取 $$統計 資料
+      async fetchStats() {
+        try {
+          const token = localStorage.getItem('travel_token');
+          if (!token) return null;
+          const response = await fetch(`${GAS_API_URL}?token=${token}&action=stats`);
+          const data = await response.json();
+          if (data && !data.error) {
+            localStorage.setItem('travel_stats_cache', JSON.stringify(data));
+            return data;
+          }
+          return null;
+        } catch (error) {
+          console.error("載入統計資料失敗:", error);
+          return null;
+        }
+      },
+
       async create(tripData) { return this.update(tripData); }
     };
 
@@ -849,6 +915,7 @@ async function displayTrip(tripId) {
       document.getElementById('bottom-nav').classList.remove('hidden');
      
       // 先更新頂部標題同日期
+      document.getElementById('stats-view').classList.add('hidden');
       document.getElementById('trip-hero-title').textContent = trip.title;
       document.getElementById('trip-hero-dates').textContent = `${formatDate(trip.start_date)} – ${formatDate(trip.end_date)}`;
       document.getElementById('trip-selector').value = tripId;
@@ -1613,6 +1680,122 @@ selector.innerHTML = '<option value="home">顯示首頁大廳 (Home)</option><op
   
 document.getElementById('home-btn').addEventListener('click', showHomeView);
 
+    // --- 🌟 新增：$$ 統計頁面邏輯 ---
+    async function showStatsView() {
+      currentTripId = null;
+      document.getElementById('home-view').classList.add('hidden');
+      document.getElementById('trip-detail-view').classList.add('hidden');
+      document.getElementById('trip-creation-view').classList.add('hidden');
+      document.getElementById('empty-state').classList.add('hidden');
+      document.getElementById('bottom-nav').classList.add('hidden');
+      document.getElementById('stats-view').classList.remove('hidden');
+      document.getElementById('trip-selector').value = '';
+      lucide.createIcons();
+
+      // 1. 先秒開本地快取（如有）
+      const cachedStatsStr = localStorage.getItem('travel_stats_cache');
+      if (cachedStatsStr) {
+        try {
+          renderStatsView(JSON.parse(cachedStatsStr));
+        } catch (e) {}
+      } else {
+        document.getElementById('stats-list-container').innerHTML = '<p class="text-center text-stone-400 py-12 font-body text-sm">正在載入統計資料...</p>';
+      }
+
+      // 2. 背景同步 Google Sheet 最新數據
+      const freshData = await window.dataSdk.fetchStats();
+      if (freshData) {
+        renderStatsView(freshData);
+      } else if (!cachedStatsStr) {
+        document.getElementById('stats-list-container').innerHTML = '<p class="text-center text-red-400 py-12 font-body text-sm">載入失敗，請檢查網絡或確認 Google Sheet 有「$$統計」分頁</p>';
+      }
+    }
+
+    function renderStatsView(data) {
+      const balanceText = data.latestSubtotal || ('$' + Number(data.balance || 0).toLocaleString('en-US'));
+      document.getElementById('stats-balance').textContent = balanceText;
+      document.getElementById('stats-total-in').textContent = '+$' + Number(data.totalIn || 0).toLocaleString('en-US');
+      document.getElementById('stats-total-out').textContent = '-$' + Number(data.totalOut || 0).toLocaleString('en-US');
+
+      const container = document.getElementById('stats-list-container');
+      container.innerHTML = '';
+
+      const rows = data.rows || [];
+      if (rows.length === 0) {
+        container.innerHTML = '<p class="text-center text-stone-400 py-10 font-body text-sm">暫時未有任何紀錄</p>';
+        return;
+      }
+
+      // 按年份／組別分組（保留表單原本順序，等滾動結餘順序自然）
+      const groups = [];
+      const groupMap = {};
+      rows.forEach(row => {
+        const gName = row.group || '未分類';
+        if (!groupMap[gName]) {
+          groupMap[gName] = [];
+          groups.push({ name: gName, items: groupMap[gName] });
+        }
+        groupMap[gName].push(row);
+      });
+
+      groups.forEach(g => {
+        const section = document.createElement('div');
+        section.innerHTML = `
+          <div class="flex items-center gap-2 mb-2 px-1">
+            <span class="px-3 py-0.5 bg-stone-200/80 text-stone-700 rounded-full font-heading font-700 text-xs tracking-wide">${escapeHTML(g.name)}</span>
+          </div>
+          <div class="bg-white rounded-2xl shadow-sm border border-stone-100 divide-y divide-stone-100 overflow-hidden">
+            ${g.items.map(row => {
+              let amountHtml = '<span class="font-body text-xs text-stone-400 bg-stone-100 px-2 py-0.5 rounded-full">未結算</span>';
+              let dotColor = 'bg-stone-300';
+              if (row.inText) {
+                amountHtml = `<span class="font-heading font-700 text-base text-emerald-600">+${escapeHTML(row.inText)}</span>`;
+                dotColor = 'bg-emerald-500';
+              } else if (row.outText) {
+                amountHtml = `<span class="font-heading font-700 text-base text-rose-600">-${escapeHTML(row.outText)}</span>`;
+                dotColor = 'bg-rose-500';
+              }
+              const subHtml = row.subtotalText
+                ? `<p class="font-body text-xs text-stone-400 mt-0.5">結餘 ${escapeHTML(row.subtotalText)}</p>`
+                : '';
+              return `
+                <div class="flex items-center justify-between px-4 py-3.5 hover:bg-stone-50 transition gap-3">
+                  <div class="flex items-center gap-3 min-w-0">
+                    <span class="w-2.5 h-2.5 rounded-full ${dotColor} shrink-0"></span>
+                    <p class="font-heading font-600 text-stone-800 text-sm sm:text-base truncate">${escapeHTML(row.item || '未命名項目')}</p>
+                  </div>
+                  <div class="text-right shrink-0">
+                    ${amountHtml}
+                    ${subHtml}
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `;
+        container.appendChild(section);
+      });
+      lucide.createIcons();
+    }
+
+    document.getElementById('open-stats-btn').addEventListener('click', showStatsView);
+    document.getElementById('stats-back-btn').addEventListener('click', showHomeView);
+    document.getElementById('stats-refresh-btn').addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      const svg = btn.querySelector('svg');
+      if (svg) svg.classList.add('animate-spin');
+      const freshData = await window.dataSdk.fetchStats();
+      if (freshData) {
+        renderStatsView(freshData);
+        showToast('統計資料已更新！');
+      } else {
+        showToast('更新失敗，請檢查網絡', 'error');
+      }
+      const currentSvg = btn.querySelector('svg');
+      if (currentSvg) currentSvg.classList.remove('animate-spin');
+    });
+    // --- 結束 $$ 統計頁面邏輯 ---
+
     // 🌟 新增：手動同步 (Refresh) 按鈕邏輯 (增強防錯版)
     document.getElementById('refresh-btn').addEventListener('click', async (e) => {
       const btn = e.currentTarget;
@@ -1661,6 +1844,7 @@ document.getElementById('home-btn').addEventListener('click', showHomeView);
       document.getElementById('trip-detail-view').classList.add('hidden');
       document.getElementById('empty-state').classList.add('hidden');
       document.getElementById('bottom-nav').classList.add('hidden');
+      document.getElementById('stats-view').classList.add('hidden');
       document.getElementById('trip-creation-view').classList.remove('hidden');
     });
 
