@@ -566,7 +566,7 @@
     function escapeHTML(str) {
       if (!str) return '';
       return str.toString().replace(/[&<>'"]/g, tag => ({
-        '&': '&', '<': '<', '>': '>', "'": '&#39;', '"': '&quot;'
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;'
       }[tag]));
     }
 
@@ -675,46 +675,38 @@ const dataHandler = {
     const GAS_API_URL = "https://script.google.com/macros/s/AKfycbyVFriu7BI1HD2c3ZkOooO2DRSCiDU8E7y3GlWqHTTFFnS7evvogSx-wwSO5SsrtDdozA/exec";
 
   // --- 🛡️ 全新升級：帶鎖匙 (Token) + 離線暫存 (Cache-first) 嘅 SDK ---
-    const customDataSdk = {
+ const customDataSdk = {
       async init(handler) {
         try {
           const token = localStorage.getItem('travel_token');
           if (!token) return { isOk: false }; 
 
-          // 🌟 1. 秒速讀取本地暫存 (Cache)
+          // 🌟 1. 首次開啟時，秒速讀取本地清單暫存
           const cachedDataStr = localStorage.getItem('travel_cached_data');
-          if (cachedDataStr) {
+          if (cachedDataStr && allTrips.length === 0) {
             try {
               handler.onDataChanged(JSON.parse(cachedDataStr));
             } catch(e) {}
-          } else {
-            // 如果係第一次用，完全無暫存，先彈「正在同步...」
+          } else if (!cachedDataStr) {
             showToast('首次載入，正在同步 Google Sheet...', 'success');
           }
           
-          // 🌟 2. 背景靜悄悄去 Google Sheet 攞最新資料
-          const response = await fetch(`${GAS_API_URL}?token=${token}`);
+          // 🌟 2. 背景去 Google Sheet 攞輕量級行程清單 (action=list)
+          const response = await fetch(`${GAS_API_URL}?token=${token}&action=list`);
           const data = await response.json();
           
           if (data.error === "Unauthorized") {
             return { isOk: false, isAuthError: true }; 
           }
 
-          // 🌟 3. 將最新資料 Save 落暫存，然後再次更新畫面
+          // 🌟 3. 更新清單暫存同畫面
           localStorage.setItem('travel_cached_data', JSON.stringify(data));
           handler.onDataChanged(data);
           
-          if (cachedDataStr) {
-            // 如果原本已經有舊資料睇緊，靜靜地彈句「已更新」就得
-            showToast('雲端同步完成，已取得最新資料！', 'success');
-          } else {
-            showToast('資料同步成功！', 'success');
-          }
-          
+          showToast(cachedDataStr ? '雲端同步完成，已取得最新資料！' : '資料同步成功！', 'success');
           return { isOk: true };
         } catch (error) {
           console.error("讀取失敗:", error);
-          // 🌟 4. 如果斷網/Server死咗，但有暫存，都當佢成功，畀用家繼續睇舊資料！
           if (localStorage.getItem('travel_cached_data')) {
             showToast('目前離線，正在顯示本地暫存資料', 'error');
             return { isOk: true }; 
@@ -723,9 +715,33 @@ const dataHandler = {
           return { isOk: false };
         }
       },
+
+      // 🌟 新增：按需讀取單一 Trip 詳細資料 (action=detail)
+      async fetchTripDetail(tripId) {
+        try {
+          const token = localStorage.getItem('travel_token');
+          if (!token) return null;
+          const response = await fetch(`${GAS_API_URL}?token=${token}&action=detail&trip_id=${encodeURIComponent(tripId)}`);
+          const detail = await response.json();
+          if (detail && !detail.error) {
+            detail.isListOnly = false;
+            localStorage.setItem(`travel_detail_${tripId}`, JSON.stringify(detail));
+            return detail;
+          }
+          return null;
+        } catch (error) {
+          console.error("載入行程詳情失敗:", error);
+          return null;
+        }
+      },
       
       async update(tripData) {
         try {
+          // 🛡️ 防呆：防止未載入完嘅「吉殼」覆蓋雲端資料
+          if (tripData.isListOnly) {
+            showToast('資料尚未載入完成，請稍後再試', 'error');
+            return { isOk: false };
+          }
           showToast('正在儲存至 Google Sheet...', 'success');
           const token = localStorage.getItem('travel_token');
           
@@ -736,7 +752,10 @@ const dataHandler = {
           
           const result = await response.json();
           if (result.status === 'success') {
-            // 🌟 5. 儲存成功後，順便將最新嘅 allTrips 更新落本地暫存，確保資料一致
+            const detailId = tripData.__backendId || tripData.title;
+            if (detailId) {
+              localStorage.setItem(`travel_detail_${detailId}`, JSON.stringify({ ...tripData, isListOnly: false }));
+            }
             localStorage.setItem('travel_cached_data', JSON.stringify(allTrips));
             return { isOk: true };
           } else {
@@ -818,29 +837,59 @@ const dataHandler = {
       return `${date.getDate()}/${date.getMonth() + 1}/${date.getFullYear()}`;
     }
 
-    function displayTrip(tripId) {
-      const trip = allTrips.find(t => t.__backendId === tripId);
+async function displayTrip(tripId) {
+      let trip = allTrips.find(t => t.__backendId === tripId);
       if (!trip) return;
 
- currentTripId = tripId;
-      document.getElementById('home-view').classList.add('hidden'); // 🌟 隱藏首頁
+      currentTripId = tripId;
+      document.getElementById('home-view').classList.add('hidden');
       document.getElementById('trip-creation-view').classList.add('hidden');
       document.getElementById('trip-detail-view').classList.remove('hidden');
       document.getElementById('empty-state').classList.add('hidden');
-      document.getElementById('bottom-nav').classList.remove('hidden'); // 🌟 顯示底部導航列
+      document.getElementById('bottom-nav').classList.remove('hidden');
      
-     // Update hero (escaped for safety)
+      // 先更新頂部標題同日期
       document.getElementById('trip-hero-title').textContent = trip.title;
       document.getElementById('trip-hero-dates').textContent = `${formatDate(trip.start_date)} – ${formatDate(trip.end_date)}`;
-
-      // Update selector
       document.getElementById('trip-selector').value = tripId;
 
+      // 🌟 如果目前係輕量級「吉殼」，就去攞詳細資料
+      if (trip.isListOnly) {
+        const cachedDetailStr = localStorage.getItem(`travel_detail_${tripId}`);
+        if (cachedDetailStr) {
+          try {
+            const cachedDetail = JSON.parse(cachedDetailStr);
+            Object.assign(trip, cachedDetail, { isListOnly: false });
+            renderTripContents(trip); // 有暫存就即刻顯示
+          } catch (e) {}
+        } else {
+          document.getElementById('itinerary-container').innerHTML = '<p class="text-center text-stone-400 py-12 font-body text-sm">正在載入行程資料...</p>';
+          showToast('正在載入行程詳細資料...', 'success');
+        }
+
+        const freshDetail = await window.dataSdk.fetchTripDetail(tripId);
+        if (freshDetail) {
+          const targetTrip = allTrips.find(t => t.__backendId === tripId);
+          if (targetTrip) Object.assign(targetTrip, freshDetail, { isListOnly: false });
+          if (currentTripId === tripId) {
+            document.getElementById('trip-hero-dates').textContent = `${formatDate(freshDetail.start_date)} – ${formatDate(freshDetail.end_date)}`;
+            renderTripContents(freshDetail);
+          }
+        } else if (!cachedDetailStr) {
+          showToast('載入行程詳情失敗，請檢查網絡', 'error');
+        }
+        return;
+      }
+
+      renderTripContents(trip);
+    }
+
+    function renderTripContents(trip) {
       // Load itineraries
       const itineraries = trip.itineraries ? JSON.parse(trip.itineraries) : [];
       renderItineraries(itineraries);
 
-      // 🌟 Load Notes (升級版：支援 Array 格式及兼容舊版字串)
+      // Load Notes
       let parsedNotes = [];
       try {
         parsedNotes = trip.notes ? JSON.parse(trip.notes) : [];
@@ -848,7 +897,6 @@ const dataHandler = {
           parsedNotes = trip.notes ? [{ content: trip.notes, timestamp: Date.now() }] : [];
         }
       } catch (e) {
-        // 兼容舊版純文字筆記
         parsedNotes = trip.notes ? [{ content: trip.notes, timestamp: Date.now() }] : [];
       }
       renderNotesList(parsedNotes);
@@ -857,7 +905,7 @@ const dataHandler = {
       const packingItems = trip.packing_items ? JSON.parse(trip.packing_items) : [];
       renderPackingList(packingItems);
 
-      // 🌟 Load expenses (記帳)
+      // Load expenses
       const expenses = trip.expenses ? JSON.parse(trip.expenses) : [];
       renderExpenses(expenses);
     }
@@ -1146,7 +1194,8 @@ if (result.isOk) {
         threshold: 0
       };
 
-      const observer = new IntersectionObserver((entries) => {
+      if (window.navSpyObserver) window.navSpyObserver.disconnect();
+      window.navSpyObserver = new IntersectionObserver((entries) => {
         entries.forEach(entry => {
           if (entry.isIntersecting) {
             const currentDayIdx = entry.target.id.replace('day-section-', '');
@@ -1184,7 +1233,7 @@ if (result.isOk) {
 
 // 開始監聽每一日嘅區塊
       document.querySelectorAll('[id^="day-section-"]').forEach(section => {
-        observer.observe(section);
+        window.navSpyObserver.observe(section);
       });
       // --- 結束 Scroll Spy 邏輯 ---
 
@@ -1535,7 +1584,7 @@ if (result.isOk) {
     // 2. 預設開啟行程設定
     function updateSettingsTripSelector() {
       const selector = document.getElementById('setting-default-trip');
-      const savedPref = localStorage.getItem('travel_default_trip') || 'recent';
+      const savedPref = localStorage.getItem('travel_default_trip') || 'home';
       
 selector.innerHTML = '<option value="home">顯示首頁大廳 (Home)</option><option value="recent">自動開啟最近期行程</option>';
       allTrips.forEach(trip => {
@@ -2382,7 +2431,7 @@ document.getElementById('home-btn').addEventListener('click', showHomeView);
     // Element SDK Initialization
     const defaultConfig = { app_title: 'Travogogo' };
 
-    window.elementSdk.init({
+    if (window.elementSdk) window.elementSdk.init({
       defaultConfig,
       onConfigChange: async (config) => {
         const c = { ...defaultConfig, ...config };
