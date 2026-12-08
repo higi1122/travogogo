@@ -1608,8 +1608,10 @@ document.getElementById('home-btn').addEventListener('click', showHomeView);
 
     // Trip Creation
     document.getElementById('new-trip-btn').addEventListener('click', () => {
+      document.getElementById('home-view').classList.add('hidden');
       document.getElementById('trip-detail-view').classList.add('hidden');
       document.getElementById('empty-state').classList.add('hidden');
+      document.getElementById('bottom-nav').classList.add('hidden');
       document.getElementById('trip-creation-view').classList.remove('hidden');
     });
 
@@ -1617,6 +1619,9 @@ document.getElementById('home-btn').addEventListener('click', showHomeView);
       document.getElementById('trip-creation-view').classList.add('hidden');
       if (currentTripId) {
         document.getElementById('trip-detail-view').classList.remove('hidden');
+        document.getElementById('bottom-nav').classList.remove('hidden');
+      } else if (allTrips.length > 0) {
+        showHomeView();
       } else {
         document.getElementById('empty-state').classList.remove('hidden');
       }
